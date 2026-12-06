@@ -1,3 +1,8 @@
+# [注釈] チェックポイント(.safetensors / .ckpt)の中身を、使える部品に分ける工場。
+# [注釈]   1ファイルには拡散モデル(UNet/DiT)・CLIP・VAE の重みが同居している。
+# [注釈]   load_checkpoint_guess_config() が重みのキー名からモデルの種類を判別し、
+# [注釈]   それぞれを MODEL / CLIP / VAE として組み立てる。読み込みの入口はほぼここ。
+# [注釈]   判別の本体は comfy/model_detection.py、組み立ては comfy/model_base.py。
 from __future__ import annotations
 import json
 import torch
@@ -213,6 +218,11 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
     return (new_modelpatcher, new_clip)
 
 
+# [注釈] テキストエンコーダの包み。トークナイザ + エンコーダ本体 + ModelPatcher を持つ。
+# [注釈]   tokenize() で文字列→トークンID、encode_from_tokens_scheduled() で
+# [注釈]   トークンID→ベクトル列(条件付け)にする。CLIP自身も ModelPatcher で包まれているので、
+# [注釈]   LoRA の適用や VRAM への出し入れは拡散モデルと同じ仕組みで扱える。
+# [注釈]   なお CLIP は「画像とテキストを同じ空間に写す」ための部品で、絵を描くのは拡散モデル側。
 class CLIP:
     def __init__(self, target=None, embedding_directory=None, no_init=False, tokenizer_data={}, parameters=0, state_dict=[], model_options={}, disable_dynamic=False):
         if no_init:
@@ -444,6 +454,11 @@ class CLIP:
     def decode(self, token_ids, skip_special_tokens=True):
         return self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens)
 
+# [注釈] VAE(変分オートエンコーダ)の包み。潜在 ↔ 画像の変換だけを担当する。
+# [注釈]   decode() は潜在を 8倍に拡大して RGB 画像に、encode() はその逆。
+# [注釈]   モデルごとに潜在の形が違う(SD1.5 は 4ch・1/8、SD3/Flux は 16ch など)ため、
+# [注釈]   first_stage_model の中身は重みのキー名で切り替わる(TAESD や StageA もここ)。
+# [注釈]   拡散モデルは潜在しか見ないので、VAE は「入口と出口」にだけ登場する。
 class VAE:
     def __init__(self, sd=None, device=None, config=None, dtype=None, metadata=None):
         if 'decoder.up_blocks.0.resnets.0.norm1.weight' in sd.keys(): #diffusers format
@@ -1661,6 +1676,11 @@ def load_checkpoint(config_path=None, ckpt_path=None, output_vae=True, output_cl
 
     return (model, clip, vae)
 
+# [注釈] CheckpointLoaderSimple から呼ばれる読み込みの正面玄関。
+# [注釈]   (1) ファイルを丸ごと読む(load_torch_file) (2) load_state_dict_guess_config() に渡す
+# [注釈]   (3) 後で再読み込みできるよう、作ったモデルに「作り方のレシピ」
+# [注釈]   (cached_patcher_init) をメモしておく。VRAM から追い出されたモデルが
+# [注釈]   再び必要になったとき、このレシピで同じ手順で作り直せる。
 def load_checkpoint_guess_config(ckpt_path, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, disable_dynamic=False):
     sd, metadata = comfy.utils.load_torch_file(ckpt_path, return_metadata=True)
     out = load_state_dict_guess_config(sd, output_vae, output_clip, output_clipvision, embedding_directory, output_model, model_options, te_model_options=te_model_options, metadata=metadata, disable_dynamic=disable_dynamic)
@@ -1688,6 +1708,12 @@ def load_checkpoint_guess_config_clip_only(ckpt_path, embedding_directory=None, 
             disable_dynamic=disable_dynamic)
     return clip.patcher
 
+# [注釈] 重みの辞書(sd)から MODEL / CLIP / VAE を組み立てる本体。手順は4段。
+# [注釈]   (1) model_detection で重みのキー名からモデル設定(model_config)を判別
+# [注釈]   (2) 拡散モデルを作り ModelPatcher で包む (3) VAE 用のキーを抜き出して VAE を作る
+# [注釈]   (4) CLIP 用のキーを抜き出して CLIP を作る。
+# [注釈]   1つの辞書を「接頭辞(prefix)で切り分けて」3つの部品に振り分けるのがコツ。
+# [注釈]   dtype(重みの精度)や読み込み先デバイスの決定もここで行う。
 def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, metadata=None, disable_dynamic=False):
     clip = None
     clipvision = None
@@ -1789,6 +1815,9 @@ def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_c
     return (model_patcher, clip, vae, clipvision)
 
 
+# [注釈] 拡散モデルだけを取り出す読み込み口。UNETLoader ノードなどが使う。
+# [注釈]   チェックポイント全体ではなく「拡散モデルの重みだけのファイル」の場合もここ。
+# [注釈]   判別に失敗すると None を返し、呼び出し元が「これはチェックポイントではない」と判断する。
 def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable_dynamic=False):
     """
     Loads a UNet diffusion model from a state dictionary, supporting both diffusers and regular formats.

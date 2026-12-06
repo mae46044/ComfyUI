@@ -1,3 +1,8 @@
+# [注釈] ComfyUIの入口(エントリポイント)。
+# [注釈]   起動の流れ: start_comfyui() がサーバ(PromptServer)を作り、カスタムノードを読み込み、
+# [注釈]   別スレッドで prompt_worker() を回し始める。HTTPで来た生成依頼はキューに入り、
+# [注釈]   prompt_worker() が1件ずつ PromptExecutor に渡す。つまり「Webサーバ」と
+# [注釈]   「実際に絵を作るワーカー」はスレッドで分かれている。
 import comfy.options
 comfy.options.enable_args_parsing()
 
@@ -281,6 +286,11 @@ def _collect_output_absolute_paths(history_result: dict) -> list[str]:
     return paths
 
 
+# [注釈] 生成ワーカーの本体。HTTPスレッドとは別のスレッドで無限ループしている。
+# [注釈]   キュー(q)から依頼を1件取り出し、execution.PromptExecutor.execute() で
+# [注釈]   ノードグラフを丸ごと実行する。終わったら history に結果を残し、
+# [注釈]   定期的に gc / モデルのアンロード(メモリ解放)もここで行う。
+# [注釈]   ここが「1回の生成」の実行の起点。
 def prompt_worker(q, server_instance):
     current_time: float = 0.0
     cache_ram = args.cache_ram
@@ -447,6 +457,10 @@ def setup_database():
         logging.error(f"Failed to initialize database. Please ensure you have installed the latest requirements. If the error persists, please report this as in future the database will be required: {e}")
 
 
+# [注釈] 起動時の組み立て役。やることは4つだけ。
+# [注釈]   (1) PromptServer を作る (2) カスタムノードを読み込む (3) ルート(/prompt等)を登録する
+# [注釈]   (4) prompt_worker を別スレッドで起動する。モデルの読み込みはここではしない。
+# [注釈]   モデルは生成依頼が来て初めてノード経由で読み込まれる(遅延読み込み)。
 def start_comfyui(asyncio_loop=None):
     """
     Starts the ComfyUI server using the provided asyncio event loop or creates a new one.
@@ -486,6 +500,9 @@ def start_comfyui(asyncio_loop=None):
     prompt_server.add_routes()
     hijack_progress(prompt_server)
 
+    # [注釈] サーバ起動時にワーカーを別スレッドで立ち上げる1行。
+    # [注釈]   prompt_queue は server.py の PromptServer が持つキューで、HTTP側と
+    # [注釈]   ワーカー側の受け渡し口になっている。daemon=True なので本体終了時に一緒に止まる。
     threading.Thread(target=prompt_worker, daemon=True, args=(prompt_server.prompt_queue, prompt_server,)).start()
 
     if args.quick_test_for_ci:
@@ -511,6 +528,8 @@ def start_comfyui(asyncio_loop=None):
     return asyncio_loop, prompt_server, start_all
 
 
+# [注釈] `python main.py` で直接起動したときだけここから始まる。
+# [注釈]   ライブラリとして import された場合は start_comfyui() を呼ぶ側が制御する。
 if __name__ == "__main__":
     # Running directly, just start ComfyUI.
     logging.info("Python version: {}".format(sys.version))

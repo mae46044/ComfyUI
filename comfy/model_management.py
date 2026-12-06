@@ -1,3 +1,8 @@
+# [注釈] VRAM( GPUメモリ)の管理人。モデルを「いつ GPU に載せ、いつ追い出すか」を決める。
+# [注釈]   拡散モデル・CLIP・VAE・ControlNet は全部ここを通して出し入れされる。
+# [注釈]   仕組み: 現在載っているモデル一覧(current_loaded_models)を覚え、
+# [注釈]   新しいモデルを載せるときに足りなければ古いものから追い出す。
+# [注釈]   ComfyUI が「モデルを切り替えても落ちにくい」のはこの層のおかげ。
 """
     This file is part of ComfyUI.
     Copyright (C) 2024 Comfy
@@ -525,6 +530,11 @@ def module_mmap_residency(module, free=False):
         bounced_mmaps.add(mmap_obj)
     return mmap_touched_mem, module_mem
 
+# [注釈] GPU に載っている(載っていた)モデル1個分の記録。ModelPatcher への弱参照と、
+# [注釈]   「今使われているか」「どれだけ VRAM を使っているか」を持つ。
+# [注釈]   model_load() で重みを GPU に載せ、model_unload() で追い出す。
+# [注釈]   weakref を使うのは、モデル本体が破棄されたときにこの記録だけが残って
+# [注釈]   メモリリークしないようにするため。
 class LoadedModel:
     def __init__(self, model):
         self._set_model(model)
@@ -655,6 +665,10 @@ def extra_reserved_memory():
 def minimum_inference_memory():
     return (1024 * 1024 * 1024) * 0.8 + extra_reserved_memory()
 
+# [注釈] VRAM を空けるための追い出し役。keep_loaded にあるモデルは残し、
+# [注釈]   それ以外を使っていない順に CPU へ逃がす。追い出されたモデルは
+# [注釈]   ModelPatcher に残った「作り方のレシピ」から、必要になればまた読み直せる。
+# [注釈]   「モデルを消す」のではなく「GPU から一時退避させる」が正しい理解。
 def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
     cleanup_models_gc()
     comfy.memory_management.extra_ram_release(max(pins_required, ram_required))
@@ -710,6 +724,11 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
                 soft_empty_cache()
     return unloaded_models
 
+# [注釈] 「これから使うモデルを GPU に載せて」の依頼口。サンプリング直前に呼ばれる。
+# [注釈]   手順: (1) 既に載っているものは再利用とマーク (2) 足りない VRAM 分だけ
+# [注釈]   使っていないモデルを追い出す(free_memory) (3) 必要な分だけ載せる。
+# [注釈]   全部載り切らない場合は「必要な層だけ載せて、計算のたびに入れ替える」
+# [注釈]   低 VRAM モードに回る。ここが ComfyUI のメモリ戦略の中心。
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
     global vram_state
@@ -915,6 +934,9 @@ def unet_inital_load_device(parameters, dtype):
 def maximum_vram_for_weights(device=None):
     return (get_total_memory(device) * 0.88 - minimum_inference_memory())
 
+# [注釈] 拡散モデルをどの精度で動かすか決める。VRAM の量とモデルの大きさから
+# [注釈]   float16 / bfloat16 / float32 を選ぶ。重みの精度を落とすと VRAM が減る代わりに
+# [注釈]   画質や安定性が変わることがある。推論時の dtype 決定はここに集約されている。
 def unet_dtype(device=None, model_params=0, supported_dtypes=[torch.float16, torch.bfloat16, torch.float32], weight_dtype=None):
     if model_params < 0:
         model_params = 1000000000000000000000

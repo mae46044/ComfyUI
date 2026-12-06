@@ -1,3 +1,8 @@
+# [注釈] KSampler ノードと samplers.py のあいだの薄い橋渡し。
+# [注釈]   sample() は KSampler オブジェクトを作って sampler.sample() を呼ぶだけ。
+# [注釈]   ただしここでしかやらない大事な仕事が2つある。(1) prepare_noise() で
+# [注釈]   seed から再現性のあるノイズを作る (2) 返ってきた潜在を中間デバイス・
+# [注釈]   中間 dtype に戻す。ファイルは小さいが、呼び出しの流れを追うときの結節点。
 import torch
 import comfy.model_management
 import comfy.samplers
@@ -19,6 +24,10 @@ def prepare_noise_inner(latent_image, generator, noise_inds=None):
     noises = [noises[i] for i in inverse]
     return torch.cat(noises, axis=0)
 
+# [注釈] seed からノイズを作る。torch.manual_seed(seed) で乱数生成器を固定してから
+# [注釈]   torch.randn() で潜在と同じ形のノイズを引く。同じ seed・同じ形なら
+# [注釈]   同じノイズになるので、生成結果が再現できる。seed を変えるとノイズだけが変わり、
+# [注釈]   プロンプトやモデルは同じでも絵が変わる。ノイズが「絵の出発点」だと分かる場所。
 def prepare_noise(latent_image, seed, noise_inds=None):
     """
     creates random noise given a latent image and a seed.
@@ -60,6 +69,10 @@ def prepare_sampling(model, noise_shape, positive, negative, noise_mask):
 def cleanup_additional_models(models):
     logging.warning("Warning: comfy.sample.cleanup_additional_models isn't used anymore and can be removed")
 
+# [注釈] KSampler ノードからの呼び出し口。comfy.samplers.KSampler を作り、
+# [注釈]   sampler.sample(noise, positive, negative, cfg=...) に丸投げする。
+# [注釈]   最後の .to(intermediate_device) は、計算後の潜在を「次のノードが扱いやすい
+# [注釈]   場所・精度」に戻すためのもの。サンプリングの本体は samplers.py 側。
 def sample(model, noise, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, denoise=1.0, disable_noise=False, start_step=None, last_step=None, force_full_denoise=False, noise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None):
     sampler = comfy.samplers.KSampler(model, steps=steps, device=model.load_device, sampler=sampler_name, scheduler=scheduler, denoise=denoise, model_options=model.model_options)
 

@@ -1,3 +1,8 @@
+# [注釈] サンプリングの司令塔。KSampler ノードから呼ばれる側で、ここから先が
+# [注釈]   「拡散」の核心。登場人物は3つ。(1) CFGGuider: 条件付け(positive/negative)を
+# [注釈]   持ち、毎ステップ「モデルに何を聞くか」を決める (2) KSampler: ノイズ量の列
+# [注釈]   (sigmas)を作る (3) k_diffusion の sample_euler 等: 実際に潜在を更新するループ。
+# [注釈]   CFG(プロンプトへの従い具合)の計算もここ。
 from __future__ import annotations
 from .k_diffusion import sampling as k_diffusion_sampling
 from .extra_samplers import uni_pc
@@ -349,6 +354,12 @@ def calc_cond_uncond_batch(model, cond, uncond, x_in, timestep, model_options): 
     logging.warning("WARNING: The comfy.samplers.calc_cond_uncond_batch function is deprecated please use the calc_cond_batch one instead.")
     return tuple(calc_cond_batch(model, [cond, uncond], x_in, timestep, model_options))
 
+# [注釈] CFG(Classifier-Free Guidance)の計算そのもの。式は1行:
+# [注釈]   uncond_pred + (cond_pred - uncond_pred) * cond_scale。
+# [注釈]   cond_pred は「プロンプトあり」の予測、uncond_pred は「プロンプトなし」の予測。
+# [注釈]   cond_scale(cfg値)が大きいほど「プロンプトあり」の方向へ強く引っ張る。
+# [注釈]   cfg=1 なら uncond を使わず cond_pred そのままになる(最適化で省略されることもある)。
+# [注釈]   なおここで扱うのは「ノイズ除去後の潜在の推定値」で、生のノイズではない。
 def cfg_function(model, cond_pred, uncond_pred, cond_scale, x, timestep, model_options={}, cond=None, uncond=None):
     if "sampler_cfg_function" in model_options:
         args = {"cond": x - cond_pred, "uncond": x - uncond_pred, "cond_scale": cond_scale, "timestep": timestep, "input": x, "sigma": timestep,
@@ -366,6 +377,12 @@ def cfg_function(model, cond_pred, uncond_pred, cond_scale, x, timestep, model_o
 
 #The main sampling function shared by all the samplers
 #Returns denoised
+# [注釈] サンプラーから毎ステップ呼ばれる「モデルに1回聞く」関数。
+# [注釈]   (1) calc_cond_batch() で positive/negative の条件付けをまとめてモデルに通す
+# [注釈]   (バッチ化して1回の推論で両方出すのが効率化のコツ)
+# [注釈]   (2) cfg_function() で2つの予測を混ぜる。戻り値は「このステップでの
+# [注釈]   ノイズ除去後の潜在の推定値」。k_diffusion 側はこの戻り値だけを見て
+# [注釈]   潜在をどれだけ動かすか決める。
 def sampling_function(model, x, timestep, uncond, cond, cond_scale, model_options={}, seed=None):
     if math.isclose(cond_scale, 1.0) and model_options.get("disable_cfg1_optimization", False) == False:
         uncond_ = None
@@ -931,6 +948,11 @@ def cast_to_load_options(model_options: dict[str], device=None, dtype=None):
                                 wc_list[i] = wc_list[i].to(cast)
 
 
+# [注釈] サンプリング全体の案内役。ModelPatcher と positive/negative の条件付けを持ち、
+# [注釈]   predict_noise() で sampling_function() を呼ぶ。サンプラー(k_diffusion)から見ると
+# [注釈]   CFGGuider 自体が「モデル」のように振る舞う: 呼ばれると CFG 込みの予測を返す。
+# [注釈]   outer_sample() が前処理(モデルの GPU 載せ・条件付けの準備)と後片付けを担当し、
+# [注釈]   inner_sample() が実際のループ呼び出し。
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
         self.model_patcher = model_patcher
@@ -1063,6 +1085,10 @@ class CFGGuider:
         return output
 
 
+# [注釈] comfy/sample.py から呼ばれるサンプリングの入口。CFGGuider を作り、
+# [注釈]   positive/negative と cfg をセットして sampler に渡すだけの薄い関数。
+# [注釈]   「誰が何を持つか」の整理が目的で、計算の本体は CFGGuider と
+# [注釈]   sampler(K SAMPLER オブジェクト)にある。
 def sample(model, noise, positive, negative, cfg, device, sampler, sigmas, model_options={}, latent_image=None, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
     cfg_guider = CFGGuider(model)
     cfg_guider.set_conds(positive, negative)
@@ -1092,6 +1118,11 @@ SCHEDULER_HANDLERS = {
 }
 SCHEDULER_NAMES = list(SCHEDULER_HANDLERS)
 
+# [注釈] ノイズ量の列(sigmas)を作る。scheduler 名("karras" / "exponential" /
+# [注釈]   "normal" など)で「ノイズをどんな配分で減らすか」が決まる。
+# [注釈]   sigmas は大きい値(ノイズだらけ)から 0(きれい)へ並ぶ steps+1 個の数列で、
+# [注釈]   サンプリングのループはこの列を1つずつたどる。steps=20 なら 21 個の sigma。
+# [注釈]   配分が変わると同じ steps でも絵の質感が変わる。
 def calculate_sigmas(model_sampling: object, scheduler_name: str, steps: int) -> torch.Tensor:
     handler = SCHEDULER_HANDLERS.get(scheduler_name)
     if handler is None:
@@ -1113,6 +1144,12 @@ def sampler_object(name):
         sampler = ksampler(name)
     return sampler
 
+# [注釈] ノード側の KSampler とは別物で、こちらは samplers.py 内の「設定の束」。
+# [注釈]   steps / sampler 名 / scheduler 名を持ち、set_steps() で sigmas を作る。
+# [注釈]   denoise<1.0 のときは sigmas の後ろ側だけを切り出して使う
+# [注釈]   (img2img で「途中から始める」のはこの切り出し)。
+# [注釈]   sample() は sigmas の範囲調整(start/end step)をしてから
+# [注釈]   sample() 関数(CFGGuider 経由)に渡す。
 class KSampler:
     SCHEDULERS = SCHEDULER_NAMES
     SAMPLERS = SAMPLER_NAMES

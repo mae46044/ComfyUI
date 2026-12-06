@@ -1,3 +1,8 @@
+# [注釈] 組み込みノードの定義集。UIに出る1つ1つのノードがここにクラスとして並ぶ。
+# [注釈]   ノードの約束事: INPUT_TYPES(入力の型と選択肢) / RETURN_TYPES(出力の型) /
+# [注釈]   FUNCTION(呼ばれたときに実行するメソッド名) / CATEGORY(メニューでの分類)。
+# [注釈]   実行エンジンはこの約束事だけを見て、クラスの中身を知らなくてもノードを呼べる。
+# [注釈]   1回の生成は、ここで定義されたノードをグラフの順に呼ぶことに尽きる。
 from __future__ import annotations
 import torch
 
@@ -56,6 +61,11 @@ def interrupt_processing(value=True):
 
 MAX_RESOLUTION=16384
 
+# [注釈] プロンプト文字列を「条件付け(CONDITIONING)」に変えるノード。
+# [注釈]   流れ: clip.tokenize(text) でトークン化 → clip.encode_from_tokens_scheduled() で
+# [注釈]   テキストエンコーダに通し、ベクトル列にする。この出力が KSampler の positive /
+# [注釈]   negative に入り、拡散モデルへの cross-attention の材料になる。
+# [注釈]   画像そのものは作らず、「言葉を数値に翻訳する」のが仕事。
 class CLIPTextEncode(ComfyNodeABC):
     @classmethod
     def INPUT_TYPES(s) -> InputTypeDict:
@@ -291,6 +301,10 @@ class ConditioningSetTimestepRange:
                                                                 "end_percent": end})
         return (c, )
 
+# [注釈] 潜在(LATENT)を画像(IMAGE)に戻すノード。VAE のデコーダに通すだけ。
+# [注釈]   拡散モデルが扱うのは 64x64x4 のような小さい潜在で、目に見える画像にするには
+# [注釈]   VAE が 8倍に拡大しながら RGB に戻す必要がある。samples["samples"] を取り出し、
+# [注釈]   vae.decode() に渡す。5次元(動画など)の場合はバッチ方向に畳んでから返す。
 class VAEDecode:
     @classmethod
     def INPUT_TYPES(s):
@@ -585,6 +599,11 @@ class CheckpointLoader:
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         return comfy.sd.load_checkpoint(config_path, ckpt_path, output_vae=True, output_clip=True, embedding_directory=folder_paths.get_folder_paths("embeddings"))
 
+# [注釈] いちばんよく使うモデル読み込みノード。checkpoint 1ファイルから
+# [注釈]   MODEL(拡散モデル)・CLIP(テキストエンコーダ)・VAE の3つをまとめて返す。
+# [注釈]   中身は comfy.sd.load_checkpoint_guess_config() を呼ぶだけ。ファイルの中身を見て
+# [注釈]   モデルの種類(SD1.5 / SDXL / Flux など)を自動判別するので、設定ファイルは要らない。
+# [注釈]   「3つに分かれる」のは、1つの .safetensors に3種類の重みが同居しているから。
 class CheckpointLoaderSimple:
     @classmethod
     def INPUT_TYPES(s):
@@ -1194,6 +1213,11 @@ class GLIGENTextBoxApply:
             c.append(n)
         return (c, )
 
+# [注釈] 出発点の「空の潜在画像(LATENT)」を作るノード。実態はゼロで埋めたテンソルで、
+# [注釈]   大きさは (batch, 4, height//8, width//8)。//8 は VAE が画像を縦横 1/8 に
+# [注釈]   縮めるためで、512x512 の画像なら 64x64 の潜在になる。チャンネル数 4 は
+# [注釈]   SD1.5/SDXL の潜在の決まりで、モデルごとに latent_format が決めている。
+# [注釈]   ここにはまだノイズは入っていない。ノイズを足すのは KSampler 側。
 class EmptyLatentImage:
     @classmethod
     def INPUT_TYPES(s):
@@ -1522,6 +1546,11 @@ class SetLatentNoiseMask:
         s["noise_mask"] = mask.reshape((-1, 1, mask.shape[-2], mask.shape[-1]))
         return (s,)
 
+# [注釈] KSampler / KSamplerAdvanced の共通の裏方。ノードの sample() はここに丸投げする。
+# [注釈]   手順: (1) 空の潜在のチャンネル数をモデルに合わせる (2) seed からノイズを作る
+# [注釈]   (prepare_noise) (3) comfy.sample.sample() に渡して本番のサンプリングをさせる。
+# [注釈]   latent は dict で {"samples": テンソル, ...} という形。戻り値も同じ dict 形で、
+# [注釈]   後続の VAEDecode は ["samples"] を取り出して使う。
 def common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent, denoise=1.0, disable_noise=False, start_step=None, last_step=None, force_full_denoise=False):
     latent_image = latent["samples"]
     latent_image = comfy.sample.fix_empty_latent_channels(model, latent_image, latent.get("downscale_ratio_spacial", None))
@@ -1546,6 +1575,11 @@ def common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, 
     out["samples"] = samples
     return (out, )
 
+# [注釈] 拡散の本番ノード。「ノイズだらけの潜在」を「絵の潜在」へ少しずつ近づける。
+# [注釈]   入力は model / positive・negative(条件付け) / latent_image / seed / steps / cfg /
+# [注釈]   sampler_name / scheduler。やることは common_ksampler() への丸投げで、
+# [注釈]   実際のループは comfy/sample.py → comfy/samplers.py → comfy/k_diffusion/ へ続く。
+# [注釈]   denoise=1.0 なら最初から最後まで、<1.0 なら途中までのノイズ除去(img2img用)。
 class KSampler:
     @classmethod
     def INPUT_TYPES(s):
@@ -2010,6 +2044,10 @@ class ImagePadForOutpaint:
         return (new_image, mask.unsqueeze(0))
 
 
+# [注釈] ノード名(文字列)からクラスへの対応表。UIや実行エンジンは
+# [注釈]   "KSampler" のような名前しか知らず、ここで初めて実体(クラス)に結び付く。
+# [注釈]   カスタムノードは load_custom_node() がここへ自分のノードを追加登録する。
+# [注釈]   つまり ComfyUI の拡張性は「この辞書に足す」ことで成り立っている。
 NODE_CLASS_MAPPINGS = {
     "KSampler": KSampler,
     "CheckpointLoaderSimple": CheckpointLoaderSimple,

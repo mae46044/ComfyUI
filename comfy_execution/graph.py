@@ -1,3 +1,7 @@
+# [注釈] グラフそのもののデータ構造と実行順の決め方。実行エンジン(execution.py)から使われる。
+# [注釈]   DynamicPrompt = ユーザーの元のグラフ + 実行中に増えた一時ノード。
+# [注釈]   TopologicalSort / ExecutionList = 「依存先が終わってから実行する」順番を決める仕組み。
+# [注釈]   ノードの計算はここにはなく、順番と依存関係だけを扱う。
 from __future__ import annotations
 from typing import Type, Literal
 
@@ -19,6 +23,9 @@ class NodeInputError(Exception):
 class NodeNotFoundError(Exception):
     pass
 
+# [注釈] ワークフロー全体を表す辞書のラッパー。original_prompt がUIから来た元のグラフで、
+# [注釈]   ephemeral_prompt は実行中に動的に生えた一時ノード(サブグラフ展開など)。
+# [注釈]   get_node() は両方をまとめて見に行くので、実行側は「元か一時か」を意識しない。
 class DynamicPrompt:
     def __init__(self, original_prompt):
         # The original prompt provided by the user
@@ -104,6 +111,9 @@ def get_input_info(
     #     input_type = IO.Combo.io_type
     return input_type, input_category, extra_info
 
+# [注釈] 依存関係から実行順を決める仕組み(トポロジカルソート)。
+# [注釈]   「Aの出力がBの入力」なら A を先に、という制約を集めて、実行可能なノードを
+# [注釈]   1つずつ取り出す。cycle(循環)があると取り出せるノードが0になり、エラーになる。
 class TopologicalSort:
     def __init__(self, dynprompt):
         self.dynprompt = dynprompt
@@ -191,6 +201,9 @@ class TopologicalSort:
     def is_empty(self):
         return len(self.pendingNodes) == 0
 
+# [注釈] 実行時に使う実行順リスト。トポロジカルソートに加えて、
+# [注釈]   ノードの出力キャッシュの管理も持つ。あるノードが終わると、その出力が
+# [注釈]   それを待っていた後続ノードに渡せるよう cache_link / cache_update で結び付ける。
 class ExecutionList(TopologicalSort):
     """
     ExecutionList implements a topological dissolve of the graph. After a node is staged for execution,

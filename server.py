@@ -1,3 +1,7 @@
+# [注釈] HTTPサーバ側。ブラウザ(UI)からの依頼を受け取る窓口で、絵の計算そのものはしない。
+# [注釈]   大事なのは POST /prompt だけ。ここで受け取ったワークフロー(JSON)を検証し、
+# [注釈]   PromptQueue に積む。積まれた依頼は main.py の prompt_worker が別スレッドで拾う。
+# [注釈]   進捗・結果は WebSocket でブラウザへ返す。
 import errno
 import os
 import sys
@@ -200,6 +204,8 @@ def create_block_external_middleware():
     return block_external_middleware
 
 
+# [注釈] サーバ本体。ルート登録・キュー・履歴・WebSocket 配信を束ねる。
+# [注釈]   生成の計算は持たず、「依頼を受けてキューに入れる」「結果をブラウザへ送る」が仕事。
 class PromptServer():
     def __init__(self, loop):
         PromptServer.instance = self
@@ -915,6 +921,10 @@ class PromptServer():
             queue_info['queue_pending'] = _remove_sensitive_from_queue(current_queue[1])
             return web.json_response(queue_info)
 
+        # [注釈] ブラウザの「Queue Prompt」ボタンが叩く場所。UIから送られるのは
+        # [注釈]   ノードグラフそのもの(prompt = {ノードID: {class_type, inputs, ...}} の辞書)。
+        # [注釈]   ここでは絵を作らず、validate_prompt() でグラフの形だけ検査してからキューへ渡す。
+        # [注釈]   検査に通らないとキューに入らずエラーが返る。
         @routes.post("/prompt")
         async def post_prompt(request):
             logging.info("got prompt")
@@ -955,6 +965,9 @@ class PromptServer():
                         if sensitive_val in extra_data:
                             sensitive[sensitive_val] = extra_data.pop(sensitive_val)
                     extra_data["create_time"] = int(time.time() * 1000)  # timestamp in milliseconds
+                    # [注釈] HTTP側からワーカー側への受け渡し口。この1行が終わると HTTP 応答は返るが、
+                    # [注釈]   生成はまだ始まっていない。実際の実行は別スレッドの prompt_worker が
+                    # [注釈]   キューから取り出してから。prompt_id は進捗・履歴をひも付ける鍵。
                     self.prompt_queue.put((number, prompt_id, prompt, extra_data, outputs_to_execute, sensitive))
                     response = {"prompt_id": prompt_id, "number": number, "node_errors": valid[3]}
                     return web.json_response(response)

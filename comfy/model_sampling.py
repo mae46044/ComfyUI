@@ -1,3 +1,10 @@
+# [注釈] 「ノイズの量」と「モデルの予測」の対応表。拡散モデルは「今のノイズ量 sigma」
+# [注釈]   を見て動くが、モデルごとに「予測するもの」が違う。
+# [注釈]   EPS: ノイズそのものを予測 / V_PREDICTION: 速度を予測 / CONST・FLOW:
+# [注釈]   フローマッチング系で「きれいな画像への方向」を予測。
+# [注釈]   calculate_input() はモデルへの入力の正規化、calculate_denoised() は
+# [注釈]   モデルの出力を「きれいな潜在の推定値」に直す式。モデル家族ごとに
+# [注釈]   どちらを使うかは model_base.py の model_type が決める。
 import torch
 from comfy.ldm.modules.diffusionmodules.util import make_beta_schedule
 import math
@@ -27,6 +34,10 @@ def reshape_sigma(sigma, noise_dim):
     else:
         return sigma.view(sigma.shape[:1] + (1,) * (noise_dim - 1))
 
+# [注釈] SD1.5 / SDXL の基本形。モデルは「今の潜在に混ざっているノイズ」を予測する。
+# [注釈]   calculate_denoised() の式 x - model_output * sigma がそれで、
+# [注釈]   「今の潜在から、予測したノイズ×ノイズ量を引けばきれいな潜在になる」という意味。
+# [注釈]   noise_scaling() は出発点の作り方: 潜在 + ノイズ×sigma。
 class EPS:
     def calculate_input(self, sigma, noise):
         sigma = reshape_sigma(sigma, noise.ndim)
@@ -49,6 +60,10 @@ class EPS:
     def inverse_noise_scaling(self, sigma, latent):
         return latent
 
+# [注釈] SD2.1 や SDXL の v-prediction 版など、モデルが「速度 v」を予測する場合の式。
+# [注釈]   EPS とは calculate_denoised() の式だけが違い、入力の正規化は同じ。
+# [注釈]   「何を予測するか」が変わると、同じ U-Net でも出力の解釈が変わる。
+# [注釈]   だからモデルの種類に合った式を選ぶ必要があり、間違えると絵が崩れる。
 class V_PREDICTION(EPS):
     def calculate_denoised(self, sigma, model_output, model_input):
         sigma = reshape_sigma(sigma, model_output.ndim)
@@ -83,6 +98,10 @@ class EDM(V_PREDICTION):
         sigma = reshape_sigma(sigma, model_output.ndim)
         return model_input * self.sigma_data ** 2 / (sigma ** 2 + self.sigma_data ** 2) + model_output * sigma * self.sigma_data / (sigma ** 2 + self.sigma_data ** 2) ** 0.5
 
+# [注釈] フローマッチング系(Flux など)の基本形。予測するのは「きれいな画像への方向」で、
+# [注釈]   calculate_denoised() は x - model_output * sigma と EPS に似ているが、
+# [注釈]   noise_scaling() が sigma * noise + (1 - sigma) * latent と直線補間になっている。
+# [注釈]   「ノイズと画像を直線で結ぶ」という考え方の違いが式に出ている。
 class CONST:
     def calculate_input(self, sigma, noise):
         return noise
@@ -138,6 +157,10 @@ class COSMOS_RFLOW:
     def inverse_noise_scaling(self, sigma, latent):
         return latent
 
+# [注釈] 離散時間のモデル(SD1.5 など)のノイズ量の定義。学習時に使われた
+# [注釈]   ベータスケジュールから sigma の列を作り、timestep() で「時刻 t → sigma」、
+# [注釈]   sigma() でその逆を行う。連続時間のモデルは ModelSamplingContinuousEDM 側。
+# [注釈]   「モデルが学習したノイズの刻み方」を、サンプリング時に再現するための部品。
 class ModelSamplingDiscrete(torch.nn.Module):
     def __init__(self, model_config=None, zsnr=None):
         super().__init__()
@@ -382,6 +405,9 @@ class StableCascadeSampling(ModelSamplingDiscrete):
 def flux_time_shift(mu: float, sigma: float, t):
     return math.exp(mu) / (math.exp(mu) + (1 / t - 1) ** sigma)
 
+# [注釈] Flux 専用のノイズ量の定義。timestep を sigma に直すときに
+# [注釈]   flux_time_shift() でシフトをかけるのが特徴で、画像の解像度によって
+# [注釈]   シフト量(mu)が変わる。同じ Flux でも解像度でノイズの扱いが変わるのはこのため。
 class ModelSamplingFlux(torch.nn.Module):
     def __init__(self, model_config=None):
         super().__init__()

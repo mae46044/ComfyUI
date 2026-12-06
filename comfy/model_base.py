@@ -1,3 +1,8 @@
+# [注釈] 拡散モデルの「型ごとの違い」を吸収する層。SD1.5 / SDXL / SD3 / Flux / Wan など、
+# [注釈]   モデルの家族ごとにサブクラス(SD3, Flux, WAN21 など)が並ぶ。
+# [注釈]   共通の親 BaseModel が「1ステップ分の計算(apply_model)」の形を決め、
+# [注釈]   子クラスは encode_adm() や extra_conds() で「その家族だけの追加条件」を足す。
+# [注釈]   Rust でいう trait の共通メソッド + 型ごとの impl のような関係。
 """
     This file is part of ComfyUI.
     Copyright (C) 2024 Comfy
@@ -139,6 +144,11 @@ def convert_tensor(extra, dtype, device):
     return extra
 
 
+# [注釈] すべての拡散モデルの親。持つものは3つ。
+# [注釈]   diffusion_model(U-Net や DiT の本体)、model_sampling(ノイズの扱い方の定義)、
+# [注釈]   latent_format(潜在の形の定義)。__init__ で U-Net を作り、重みは後から
+# [注釈]   load_model_weights() で流し込む。「構造を作る」と「重みを入れる」が分かれている点が大事。
+# [注釈]   実際の1ステップ計算は apply_model() → _apply_model()。
 class BaseModel(torch.nn.Module):
     def __init__(self, model_config, model_type=ModelType.EPS, device=None, unet_model=UNetModel):
         super().__init__()
@@ -178,6 +188,11 @@ class BaseModel(torch.nn.Module):
         self.memory_usage_factor_conds = ()
         self.memory_usage_shape_process = {}
 
+# [注釈] 1ステップ分の計算の公開口。x が今のノイズまみれの潜在、t が今のノイズ量(sigma)。
+# [注釈]   中身は _apply_model() を WrapperExecutor で包んだもので、ControlNet や
+# [注釈]   カスタムノードのフックがここに差し込めるようになっている。
+# [注釈]   呼び出し元は comfy/samplers.py の sampling_function 経由がほとんど。
+# [注釈]   戻り値は「ノイズを差し引いた後の潜在の推定値(denoised)」。
     def apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
         return comfy.patcher_extension.WrapperExecutor.new_class_executor(
             self._apply_model,
@@ -185,6 +200,13 @@ class BaseModel(torch.nn.Module):
             comfy.patcher_extension.get_all_wrappers(comfy.patcher_extension.WrappersMP.APPLY_MODEL, transformer_options)
         ).execute(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
 
+# [注釈] 1ステップ分の計算の本体。やることは4段。
+# [注釈]   (1) model_sampling.calculate_input() で入力をノイズ量に合わせて正規化
+# [注釈]   (2) timestep をモデル用の時刻表現に変換 (3) diffusion_model(xc, t, context=...)
+# [注釈]       で U-Net/DiT に通す。context が CLIP から来たテキストのベクトルで、
+# [注釈]       cross-attention の材料になる (4) calculate_denoised() で出力を「推定された
+# [注釈]       きれいな潜在」に直す。モデルが予測するのは「ノイズ」か「速度」か「x0」かで、
+# [注釈]   (1)(4)の式が変わる。それを切り替えるのが model_sampling。
     def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
         sigma = t
         xc = self.model_sampling.calculate_input(sigma, x)
@@ -748,6 +770,10 @@ class StableCascade_B(BaseModel):
         return out
 
 
+# [注釈] SD3 家族の差分。BaseModel の共通の流れに乗っかりつつ、
+# [注釈]   encode_adm() などで SD3 専用の追加条件(プールされたテキスト埋め込み等)を足す。
+# [注釈]   このファイルに家族ごとのクラスが並ぶのは、「計算の骨格は同じで、
+# [注釈]   条件の渡し方とノイズの扱いだけが違う」から。
 class SD3(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLOW, device=None):
         super().__init__(model_config, model_type, device=device, unet_model=OpenAISignatureMMDITWrapper)
@@ -863,6 +889,10 @@ class PixArt(BaseModel):
 
         return out
 
+# [注釈] Flux 家族の差分。SD3 と同じく BaseModel の子で、model_type は FLOW。
+# [注釈]   Flux は拡散ではなくフローマッチング(直線的にノイズ→画像へ運ぶ)なので、
+# [注釈]   ノイズの扱い(ModelSamplingFlux)が SD1.5 の EPS とは別物になっている。
+# [注釈]   クラスが違う = 骨格は同じでも「ノイズの意味」が違う、という見方ができる。
 class Flux(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLUX, device=None, unet_model=comfy.ldm.flux.model.Flux):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)

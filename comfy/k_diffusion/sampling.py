@@ -1,3 +1,8 @@
+# [注釈] サンプラーのアルゴリズム集。Karras らの拡散サンプリングの実装で、
+# [注釈]   ComfyUI の KSampler が「euler」「dpmpp_2m」などと選ぶ中身はほぼここ。
+# [注釈]   共通の形: model(x, sigma) を呼んで「きれいな潜在の推定値」をもらい、
+# [注釈]   to_d() で微分の方向に直し、sigma の列に沿って x を少しずつ更新する。
+# [注釈]   モデルそのものは呼ばず、「推定値をどう使って進むか」だけを決める層。
 import math
 from functools import partial
 
@@ -60,6 +65,11 @@ def get_sigmas_laplace(n, sigma_min, sigma_max, mu=0., beta=0.5, device='cpu'):
 
 
 
+# [注釈] 推定値を「微分」に直す変換。d = (x - denoised) / sigma。
+# [注釈]   x が今の潜在、denoised がモデルが推定したきれいな潜在。
+# [注釈]   「今の位置からきれいな位置へ向かう方向と速さ」を表すベクトルで、
+# [注釈]   サンプラーはこの d に「次の sigma までの差分」を掛けて x を進める。
+# [注釈]   ODE(常微分方程式)を解いている、というのがこの層の見方。
 def to_d(x, sigma, denoised):
     """Converts a denoiser output to a Karras ODE derivative."""
     return (x - denoised) / utils.append_dims(sigma, x.ndim)
@@ -187,6 +197,11 @@ def ei_h_phi_2(h: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
+# [注釈] いちばん基本のサンプラー(オイラー法)。sigmas の列を1つずつたどり、
+# [注釈]   各ステップで model(x, sigma) を1回呼んで denoised をもらい、
+# [注釈]   x = x + d * (次のsigma - 今のsigma) で進める。
+# [注釈]   1ステップ1回のモデル呼び出しなので速いが、刻みが粗いと誤差が残る。
+# [注釈]   他のサンプラー(dpmpp_2m など)は「同じ sigma 列を、より賢い更新式で進む」版。
 def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None, s_churn=0., s_tmin=0., s_tmax=float('inf'), s_noise=1.):
     """Implements Algorithm 2 (Euler steps) from Karras et al. (2022)."""
     extra_args = {} if extra_args is None else extra_args
@@ -213,6 +228,10 @@ def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None,
 
 
 @torch.no_grad()
+# [注釈] オイラー法に「ノイズを足し直す」一手間を加えた版(ancestral = 祖先サンプリング)。
+# [注釈]   各ステップで一度ノイズを少し足してから進むので、同じ seed でも euler より
+# [注釈]   ランダム性が強く、絵のバリエーションが出やすい。eta がノイズを足す量の調整。
+# [注釈]   「euler_ancestral」という名前で選ぶサンプラーはこの関数。
 def sample_euler_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None):
     if isinstance(model.inner_model.inner_model.model_sampling, comfy.model_sampling.CONST):
         return sample_euler_ancestral_RF(model, x, sigmas, extra_args, callback, disable, eta, s_noise, noise_sampler)

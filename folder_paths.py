@@ -1,3 +1,8 @@
+# [注釈] モデルファイルの「どこに何があるか」を管理する台帳。
+# [注釈]   ComfyUI はモデルをコード内に直書きせず、models/checkpoints・models/vae などの
+# [注釈]   フォルダ名と拡張子の対応表(folder_names_and_paths)で探す。
+# [注釈]   ノードが「ckpt_name」を選ぶとき、選択肢の一覧もここから作られる。
+# [注釈]   extra_model_paths.yaml でフォルダを追加できるのもこの仕組みのおかげ。
 from __future__ import annotations
 
 import os
@@ -20,6 +25,10 @@ else:
     base_path = os.path.dirname(os.path.realpath(__file__))
 
 models_dir = os.path.join(base_path, "models")
+# [注釈] フォルダ対応表の1行。左が ComfyUI 内での名前("checkpoints")、右が実際の
+# [注釈]   フォルダと受け付ける拡張子(.safetensors / .ckpt 等)。
+# [注釈]   CheckpointLoader が「models/checkpoints の中から選んで」と言えるのはこの表があるから。
+# [注釈]   同じ要領で vae / loras / diffusion_models などが下に並ぶ。
 folder_names_and_paths["checkpoints"] = ([os.path.join(models_dir, "checkpoints")], supported_pt_extensions)
 folder_names_and_paths["configs"] = ([os.path.join(models_dir, "configs")], [".yaml"])
 
@@ -374,6 +383,9 @@ def get_full_path(folder_name: str, filename: str) -> str | None:
     return None
 
 
+# [注釈] 「フォルダ名 + ファイル名」から実際のパスを返す。見つからなければ例外。
+# [注釈] ノードの load_checkpoint() などはまずここでパスを解決してから読み込みに進む。
+# [注釈] ファイルが無いときのエラーがここで出る、という覚え方でよい。
 def get_full_path_or_raise(folder_name: str, filename: str) -> str:
     """
     Get the full path of a file in a folder, has to be a file

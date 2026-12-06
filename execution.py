@@ -1,3 +1,7 @@
+# [注釈] ノードグラフの実行エンジン。UIから来た「ノードのつながり」を、依存関係の順に
+# [注釈]   1ノードずつ実行する心臓部。流れは execute() (1ノード分) を PromptExecutor が
+# [注釈]   ExecutionList(トポロジカルソート済みの実行順リスト)に沿って繰り返し呼ぶ形。
+# [注釈]   各ノードの出力はキャッシュされ、同じ入力のノードは再実行されない。
 import copy
 import heapq
 import inspect
@@ -425,6 +429,11 @@ def _send_cached_ui(server, node_id, display_node_id, cached, prompt_id, ui_outp
     if cached.ui is not None:
         ui_outputs[node_id] = cached.ui
 
+# [注釈] ノード1個分の実行。やることは3段。
+# [注釈]   (1) 入力リンクをたどり、前段ノードの出力を集める(get_input_data)
+# [注釈]   (2) ノードクラスの FUNCTION で指定されたメソッドを呼ぶ(例: KSampler なら sample())
+# [注釈]   (3) 返り値を次のノードが使える形に整えてキャッシュに入れる。
+# [注釈]   キャッシュ済みなら(2)を飛ばして即返すので、プロンプトだけ変えた再実行は速い。
 async def execute(server, dynprompt, caches, current_item, extra_data, executed, prompt_id, execution_list, pending_subgraph_results, pending_async_nodes, ui_outputs):
     unique_id = current_item
     real_node_id = dynprompt.get_real_node_id(unique_id)
@@ -647,6 +656,9 @@ async def execute(server, dynprompt, caches, current_item, extra_data, executed,
 
     return (ExecutionResult.SUCCESS, None, None)
 
+# [注釈] 1回の生成依頼(prompt)全体を預かる実行役。main.py の prompt_worker が
+# [注釈]   依頼ごとに execute() を呼ぶ。実行順の決定・エラー処理・進捗通知・履歴の記録を担当。
+# [注釈]   モデルや画像そのものは持たず、ノードに計算を丸投げする司令塔。
 class PromptExecutor:
     def __init__(self, server, cache_type=False, cache_args=None):
         self.cache_args = cache_args
@@ -1095,6 +1107,9 @@ def full_type_name(klass):
         return klass.__qualname__
     return module + '.' + klass.__qualname__
 
+# [注釈] 実行前の検査。グラフに cycle(循環)がないか、存在しないノード種がないか、
+# [注釈]   入力の型が合うかを、実際に計算せずに確認する。ここで弾かれると生成は始まらない。
+# [注釈]   検査が通ると「実行すべき出力ノードの集合」が返り、それが実行順の種になる。
 async def validate_prompt(prompt_id, prompt, partial_execution_list: Union[list[str], None]):
     outputs = set()
     for x in prompt:
@@ -1218,6 +1233,9 @@ async def validate_prompt(prompt_id, prompt, partial_execution_list: Union[list[
 
 MAXIMUM_HISTORY_SIZE = 10000
 
+# [注釈] 生成依頼の待ち行列。HTTPスレッドが put() で積み、ワーカーが get() で取る。
+# [注釈]   heapq(優先度付きキュー)なので、number の小さいものから順に処理される。
+# [注釈]   history もここが持ち、「過去の生成結果」はこの辞書から返される。
 class PromptQueue:
     def __init__(self, server):
         self.server = server

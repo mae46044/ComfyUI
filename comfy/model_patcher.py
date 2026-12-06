@@ -1,3 +1,8 @@
+# [注釈] モデルに「後から差し込む変更」を管理する包み紙。ComfyUI ではモデル本体を
+# [注釈]   直接いじらず、ModelPatcher というラッパーで包んで渡すのが決まり。
+# [注釈]   LoRA の適用、重みの部分差し替え、フックの登録、VRAM への出し入れは
+# [注釈]   全部このラッパー経由で行われる。ノードが受け取る "MODEL" の実態は
+# [注釈]   たいてい BaseModel そのものではなく、この ModelPatcher。
 """
     This file is part of ComfyUI.
     Copyright (C) 2024 Comfy
@@ -273,6 +278,11 @@ class LazyCastingParamPiece(torch.nn.Parameter):
         return caster.state_dict_tensor(self.state_dict_key)
 
 
+# [注釈] モデル1個に対する包み。model(中身の BaseModel)と、適用中のパッチ一覧、
+# [注釈]   load_device / offload_device(GPU と CPU の置き場所)を持つ。
+# [注釈]   clone() で「同じ重み・違うパッチ」のコピーを作れるので、LoRA を当てたモデルと
+# [注釈]   当てていないモデルを両方保持できる。パッチは「重みそのもの」ではなく
+# [注釈]   「重みに足す差分」として保持するのが基本。
 class ModelPatcher:
     def __init__(self, model, load_device, offload_device, size=0, weight_inplace_update=False):
         self.size = size
@@ -362,6 +372,10 @@ class ModelPatcher:
     def get_clone_model_override(self):
         return self.model, (self.backup, self.backup_buffers, self.object_patches_backup, self.pinned)
 
+# [注釈] この ModelPatcher のコピーを作る。重みは共有し、パッチ一覧だけを複製する。
+# [注釈]   LoRA ノードが「元のモデルはそのままに、LoRA を当てた別モデルを返す」ときは
+# [注釈]   clone() してからパッチを足す。元のモデルを壊さずに派生モデルを作れるのは
+# [注釈]   この仕組みのおかげ。
     def clone(self, disable_dynamic=False, model_override=None):
         class_ = self.__class__
         if self.is_dynamic() and disable_dynamic:
@@ -499,6 +513,10 @@ class ModelPatcher:
     def set_model_denoise_mask_function(self, denoise_mask_function):
         self.model_options["denoise_mask_function"] = denoise_mask_function
 
+# [注釈] パッチを1つ登録する。patch は (重みの差分, 強さ) のような組で、name は
+# [注釈]   どの層に当てるかの指定。登録しただけでは重みは変わらず、実際に GPU に載せるとき
+# [注釈]   (model_patches_to / partially_load) に差分が重みに反映される。
+# [注釈]   「登録」と「適用」が分かれている点が大事。
     def set_model_patch(self, patch, name):
         to = self.model_options["transformer_options"]
         if "patches" not in to:

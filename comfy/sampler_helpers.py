@@ -1,3 +1,7 @@
+# [注釈] サンプリング直前の準備係。CFGGuider から呼ばれ、計算が始まる前に
+# [注釈]   (1) 条件付けにくっついた ControlNet などの追加モデルを集める
+# [注釈]   (2) それらを GPU に載せる (3) 終わった後の片付け(cleanup_models)も担当。
+# [注釈]   「モデル本体以外の、条件付けにぶら下がっているもの」の面倒を見る層。
 from __future__ import annotations
 import uuid
 import math
@@ -54,6 +58,10 @@ def get_hooks_from_cond(cond, full_hooks: comfy.hooks.HookGroup):
 
     return full_hooks
 
+# [注釈] 条件付けの形を整える。CLIPTextEncode が作った (ベクトル, 付随情報) の組を、
+# [注釈]   サンプリングで使いやすい dict 形に直す。cross_attn(テキストのベクトル)を
+# [注釈]   別キーに分け、uuid を振って「この条件付けはどれか」を識別できるようにする。
+# [注釈]   ここを通った後の cond が CFGGuider の self.conds になる。
 def convert_cond(cond):
     out = []
     for c in cond:
@@ -78,6 +86,10 @@ def cond_has_hooks(cond):
                 return True
     return False
 
+# [注釈] 条件付けにぶら下がっている追加モデルを集める。ControlNet・GLIGEN・
+# [注釈]   その他 additional_models を cond の中から探し出し、重複を除いて返す。
+# [注釈]   ControlNet は「絵の構図を縛る」ための別モデルで、拡散モデル本体とは別に
+# [注釈]   GPU に載せる必要がある。ここがその「別に載せる」対象を集める場所。
 def get_additional_models(conds, dtype):
     """loads additional models in conditioning"""
     cnets: list[ControlBase] = []
@@ -135,6 +147,12 @@ def estimate_memory(model, noise_shape, conds):
     minimum_memory_required = model.model.memory_required([noise_shape[0]] + list(noise_shape[1:]), cond_shapes=cond_shapes_min)
     return memory_required, minimum_memory_required
 
+# [注釈] サンプリング開始直前の準備。やることは3つ。
+# [注釈]   (1) 条件付けの中の ControlNet / GLIGEN / 追加モデルを集めて GPU に載せる
+# [注釈]   (2) 拡散モデル本体を GPU に載せる(load_models_gpu)
+# [注釈]   (3) 実際に使う中身のモデル(inner_model)を取り出す。
+# [注釈]   戻り値は (inner_model, conds, loaded_models) で、loaded_models は
+# [注釈]   終了時に cleanup_models() へ渡して片付けるための控え。
 def prepare_sampling(model: ModelPatcher, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
     executor = comfy.patcher_extension.WrapperExecutor.new_executor(
         _prepare_sampling,
